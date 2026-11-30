@@ -6,10 +6,12 @@ import { AuthModule } from './auth/auth.module';
 import { dbOptions } from './db';
 import { OrdersModule } from './orders/orders.module';
 import { ProductsModule } from './products/products.module';
+import { RedisModule } from './redis/redis.service';
 
 @Module({
   imports: [
     TypeOrmModule.forRootAsync({ useFactory: dbOptions }),
+    RedisModule,
     AuthModule,
     ProductsModule,
     OrdersModule,
