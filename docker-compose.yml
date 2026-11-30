@@ -7,6 +7,7 @@ services:
       # Containers reach each other by service name, not localhost.
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET:?copy .env.example to .env first}
+      REDIS_URL: redis://redis:6379
     depends_on:
       # depends_on alone only waits for the container to start, not for Postgres to accept connections.
       postgres:
@@ -39,6 +40,8 @@ services:
 
   redis:
     image: redis:7-alpine
+    # A cache must have a memory ceiling; allkeys-lru evicts the least recently used keys when it is hit.
+    command: redis-server --maxmemory 64mb --maxmemory-policy allkeys-lru
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:

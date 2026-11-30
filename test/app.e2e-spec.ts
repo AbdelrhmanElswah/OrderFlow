@@ -4,10 +4,14 @@ import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
+import { LOGIN_LIMIT } from '../src/auth/login-rate-limit.guard';
 import { PaymentGateway } from '../src/orders/payment-gateway';
+import { RedisService } from '../src/redis/redis.service';
 import { setupApp } from '../src/setup-app';
 
 process.env.JWT_SECRET ??= 'test-secret';
+// Redis database 1, so flushing between tests cannot touch the dev cache in database 0.
+process.env.REDIS_URL ??= 'redis://localhost:6379/1';
 process.env.DATABASE_URL ??= 'postgres://orderflow:change-me@localhost:5432/orderflow_test';
 // These tests TRUNCATE every table, so refuse to run against anything but a test database.
 if (!new URL(process.env.DATABASE_URL).pathname.endsWith('_test')) {
@@ -17,6 +21,7 @@ if (!new URL(process.env.DATABASE_URL).pathname.endsWith('_test')) {
 describe('OrderFlow API (e2e, real Postgres)', () => {
   let app: INestApplication;
   let db: DataSource;
+  let redis: RedisService;
   const http = () => request(app.getHttpServer());
 
   beforeAll(async () => {
@@ -25,11 +30,13 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
     setupApp(app);
     await app.init();
     db = app.get(DataSource);
+    redis = app.get(RedisService);
   });
 
   // Every test starts from an empty database, so tests pass alone and in any order.
   beforeEach(async () => {
     jest.restoreAllMocks();
+    await redis.client.flushdb();
     await db.query('TRUNCATE payments, order_items, orders, products, users CASCADE');
   });
 
@@ -63,7 +70,7 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
 
   const stockOf = async (id: string) => (await http().get(`/products/${id}`).expect(200)).body.stock;
 
-  it('reports healthy', () => http().get('/health').expect(200, { status: 'ok' }));
+  it('reports healthy', () => http().get('/health').expect(200, { status: 'ok', redis: 'up' }));
 
   describe('auth', () => {
     it('rejects a duplicate email', async () => {
@@ -91,6 +98,42 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
         .auth(token, { type: 'bearer' })
         .send({ name: 'x', priceCents: -1, stock: 1 })
         .expect(400);
+    });
+  });
+
+  describe('redis', () => {
+    it('limits login attempts per IP', async () => {
+      const attempt = () => http().post('/auth/login').send({ email: 'nobody@example.com', password: 'wrong-password' });
+      for (let i = 0; i < LOGIN_LIMIT; i++) await attempt().expect(401);
+      await attempt().expect(429);
+    });
+
+    it('caches a product and drops the cache when it is updated', async () => {
+      const token = await login();
+      const id = await createProduct(token);
+      await http().get(`/products/${id}`).expect(200);
+      expect(await redis.client.exists(`product:${id}`)).toBe(1);
+
+      await http().patch(`/products/${id}`).auth(token, { type: 'bearer' }).send({ name: 'Renamed' }).expect(200);
+      const res = await http().get(`/products/${id}`).expect(200);
+      expect(res.body.name).toBe('Renamed');
+    });
+
+    it('does not serve stale stock after an order', async () => {
+      const token = await login();
+      const id = await createProduct(token, 5);
+      expect(await stockOf(id)).toBe(5); // warms the cache
+      await order(token, id, 2).expect(201);
+      expect(await stockOf(id)).toBe(3);
+    });
+
+    it('keeps serving products when Redis fails', async () => {
+      const token = await login();
+      const id = await createProduct(token);
+      jest.spyOn(redis.client, 'get').mockRejectedValue(new Error('redis down'));
+      jest.spyOn(redis.client, 'set').mockRejectedValue(new Error('redis down'));
+      await http().get(`/products/${id}`).expect(200);
+      await http().get('/products').expect(200);
     });
   });
 
@@ -176,7 +219,9 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
       const { token, orderId } = await pendingOrder();
       const charge = jest.spyOn(app.get(PaymentGateway), 'charge');
       const results = await Promise.all(Array.from({ length: 5 }, () => pay(token, orderId)));
-      expect(results.every((r) => r.status === 200)).toBe(true);
+      // Losers are either turned away by the Redis lock (409) or get the winner's payment (200).
+      expect(results.every((r) => r.status === 200 || r.status === 409)).toBe(true);
+      expect(results.some((r) => r.status === 200)).toBe(true);
       expect(charge).toHaveBeenCalledTimes(1);
       expect(await paymentCount()).toBe(1);
     });

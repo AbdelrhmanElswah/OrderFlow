@@ -7,13 +7,16 @@ describe('OrdersService', () => {
   let orders: { findOne: jest.Mock };
   let dataSource: { transaction: jest.Mock };
   let gateway: { charge: jest.Mock };
+  const products = { invalidate: jest.fn() };
+  // The lock is exercised against real Redis in the e2e tests; here it just runs the work.
+  const redis = { withLock: (_key: string, _ttl: number, work: () => unknown) => work() };
   let service: OrdersService;
 
   beforeEach(() => {
     orders = { findOne: jest.fn() };
     dataSource = { transaction: jest.fn() };
     gateway = { charge: jest.fn() };
-    service = new OrdersService(orders as any, dataSource as any, gateway as any);
+    service = new OrdersService(orders as any, dataSource as any, gateway as any, products as any, redis as any);
   });
 
   describe('create', () => {
