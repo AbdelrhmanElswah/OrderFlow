@@ -22,6 +22,8 @@ services:
       <<: *backend-env
       JWT_SECRET: ${JWT_SECRET:?copy .env.example to .env first}
       REDIS_URL: redis://redis:6379
+      # 0 turns the product cache off, for the before/after benchmark.
+      CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-60}
     depends_on:
       # depends_on alone only waits for the container to start, not for Postgres to accept connections.
       postgres:
