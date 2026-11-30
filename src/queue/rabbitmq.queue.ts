@@ -1,7 +1,7 @@
-import { Global, Injectable, Logger, Module, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfirmChannel, connect, ConsumeMessage } from 'amqplib';
 import { env } from '../env';
-import { ORDER_QUEUE, OrderHandler, OrderQueue } from './order-queue';
+import { OrderHandler, OrderQueue } from './order-queue';
 
 export const QUEUE = 'orders.paid';
 export const DEAD_LETTER_QUEUE = 'orders.paid.dlq';
@@ -106,10 +106,3 @@ export class RabbitMqQueue implements OrderQueue, OnModuleDestroy {
     await this.connection?.close().catch(() => undefined);
   }
 }
-
-@Global()
-@Module({
-  providers: [{ provide: ORDER_QUEUE, useClass: RabbitMqQueue }],
-  exports: [ORDER_QUEUE],
-})
-export class QueueModule {}
