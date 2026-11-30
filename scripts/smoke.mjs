@@ -48,4 +48,10 @@ for (;;) {
   await new Promise((resolve) => setTimeout(resolve, 500));
 }
 
+// The worker stored the invoice in S3 before completing the order.
+const invoice = await fetch(`${base}/orders/${order.id}/invoice`, { headers: { authorization: `Bearer ${token}` } });
+assert.equal(invoice.status, 200);
+assert.equal(invoice.headers.get('content-type'), 'application/pdf');
+assert.ok((await invoice.text()).startsWith('%PDF-'), 'invoice is not a PDF');
+
 console.log('smoke test passed');

@@ -56,5 +56,9 @@ jobs:
       - run: docker compose up -d --build --wait
       - run: node scripts/smoke.mjs
       - run: node scripts/smoke-dlq.mjs
+      # Same stack, same code, but the queue is SQS on LocalStack instead of RabbitMQ.
+      - run: QUEUE_DRIVER=sqs docker compose up -d --wait
+      - run: node scripts/smoke.mjs
+      - run: sh scripts/smoke-sqs-dlq.sh
       - if: failure()
         run: docker compose logs --no-color

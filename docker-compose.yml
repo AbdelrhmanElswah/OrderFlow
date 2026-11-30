@@ -1,3 +1,17 @@
+# Settings shared by the API and the worker (they run the same image).
+x-backend-env: &backend-env
+  # Containers reach each other by service name, not localhost.
+  DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+  QUEUE_DRIVER: ${QUEUE_DRIVER:-rabbitmq}
+  # AWS on LocalStack. On real AWS: drop AWS_ENDPOINT_URL and both keys (an IAM role supplies credentials).
+  AWS_ENDPOINT_URL: http://localstack:4566
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  INVOICE_BUCKET: orderflow-invoices
+  SQS_QUEUE_URL: http://localstack:4566/000000000000/orders-paid
+
 services:
   app:
     build: .
@@ -5,11 +19,11 @@ services:
     ports:
       - "3000:3000"
     environment:
-      # Containers reach each other by service name, not localhost.
-      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      <<: *backend-env
       JWT_SECRET: ${JWT_SECRET:?copy .env.example to .env first}
       REDIS_URL: redis://redis:6379
-      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      # 0 turns the product cache off, for the before/after benchmark.
+      CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-60}
     depends_on:
       # depends_on alone only waits for the container to start, not for Postgres to accept connections.
       postgres:
@@ -17,6 +31,8 @@ services:
       redis:
         condition: service_healthy
       rabbitmq:
+        condition: service_healthy
+      localstack:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
@@ -29,14 +45,15 @@ services:
     image: orderflow
     command: ["node", "dist/worker/main"]
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      <<: *backend-env
       WORKER_DELAY_MS: ${WORKER_DELAY_MS:-0}
     depends_on:
       # The API runs the migrations, so the worker starts after it is healthy.
       app:
         condition: service_healthy
       rabbitmq:
+        condition: service_healthy
+      localstack:
         condition: service_healthy
     restart: unless-stopped
 
@@ -48,6 +65,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
       # Bound to this machine only, for running the app and tests outside Docker.
+      # This is the local stand-in for a security group: nothing outside this machine can reach the database.
       - "127.0.0.1:5432:5432"
     volumes:
       # Without this volume the data dies with the container.
@@ -86,6 +104,24 @@ services:
       interval: 5s
       timeout: 10s
       retries: 20
+
+  # S3, SQS and IAM on this machine. It keeps nothing between restarts; aws-setup.sh recreates the resources each time.
+  localstack:
+    image: ${LOCALSTACK_IMAGE:-localstack/localstack:4.12}
+    environment:
+      SERVICES: s3,sqs,iam
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    ports:
+      - "127.0.0.1:4566:4566"
+    volumes:
+      - ./scripts/aws-setup.sh:/etc/localstack/init/ready.d/aws-setup.sh:ro
+      - ./infra:/infra:ro
+    healthcheck:
+      # Healthy only once aws-setup.sh has created the queue and the bucket.
+      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name orders-paid && awslocal s3api head-bucket --bucket orderflow-invoices"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
 
 volumes:
   pgdata:

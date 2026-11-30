@@ -8,6 +8,7 @@ import { LOGIN_LIMIT } from '../src/auth/login-rate-limit.guard';
 import { ORDER_QUEUE } from '../src/queue/order-queue';
 import { PaymentGateway } from '../src/orders/payment-gateway';
 import { RedisService } from '../src/redis/redis.service';
+import { InvoiceStorage } from '../src/storage/invoice-storage';
 import { setupApp } from '../src/setup-app';
 
 process.env.JWT_SECRET ??= 'test-secret';
@@ -25,12 +26,16 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
   let redis: RedisService;
   // The broker is replaced: these tests check that the API publishes, the worker tests check what happens next.
   const queue = { publish: jest.fn() };
+  // Stands in for the S3 bucket.
+  const invoices = new Map<string, Buffer>();
   const http = () => request(app.getHttpServer());
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(ORDER_QUEUE)
       .useValue(queue)
+      .overrideProvider(InvoiceStorage)
+      .useValue({ get: async (orderId: string) => invoices.get(orderId) ?? null })
       .compile();
     app = moduleRef.createNestApplication();
     setupApp(app);
@@ -248,6 +253,17 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
       expect(fetched.body.status).toBe('PENDING');
       expect(queue.publish).not.toHaveBeenCalled();
       expect(await paymentCount()).toBe(0);
+    });
+
+    it('serves the invoice to its owner only, once it exists', async () => {
+      const { token, orderId } = await pendingOrder();
+      const invoice = (who: string) => http().get(`/orders/${orderId}/invoice`).auth(who, { type: 'bearer' });
+      await invoice(token).expect(404); // the worker has not produced it yet
+
+      invoices.set(orderId, Buffer.from('%PDF-fake'));
+      const res = await invoice(token).responseType('blob').expect(200).expect('content-type', 'application/pdf');
+      expect(res.body.toString()).toBe('%PDF-fake');
+      await invoice(await login()).expect(404);
     });
 
     it('hides orders that belong to another user', async () => {

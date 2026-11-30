@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import { ORDER_QUEUE } from '../src/queue/order-queue';
+import { InvoiceStorage } from '../src/storage/invoice-storage';
 import { OrderProcessor } from '../src/worker/order-processor';
 import { WorkerModule } from '../src/worker/worker.module';
 
@@ -17,11 +18,14 @@ describe('OrderProcessor (real Postgres)', () => {
   let app: INestApplicationContext;
   let db: DataSource;
   let processor: OrderProcessor;
+  const storage = { put: jest.fn() };
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [WorkerModule] })
       .overrideProvider(ORDER_QUEUE)
       .useValue({})
+      .overrideProvider(InvoiceStorage)
+      .useValue(storage)
       .compile();
     app = await moduleRef.init();
     db = app.get(DataSource);
@@ -31,6 +35,7 @@ describe('OrderProcessor (real Postgres)', () => {
 
   beforeEach(async () => {
     jest.restoreAllMocks();
+    storage.put.mockReset().mockResolvedValue(undefined);
     await db.query('TRUNCATE processed_messages, payments, order_items, orders, products, users CASCADE');
   });
 
@@ -56,6 +61,18 @@ describe('OrderProcessor (real Postgres)', () => {
     const id = await paidOrder();
     await expect(processor.process(id)).resolves.toBe('done');
     expect(await statusOf(id)).toBe('COMPLETED');
+    expect(storage.put).toHaveBeenCalledTimes(1);
+    const [orderId, pdf] = storage.put.mock.calls[0];
+    expect(orderId).toBe(id);
+    expect(pdf.toString('ascii')).toContain('Total: 25.00');
+  });
+
+  it('leaves the order paid when the invoice upload fails, so the retry can finish it', async () => {
+    const id = await paidOrder();
+    storage.put.mockRejectedValueOnce(new Error('s3 unavailable'));
+    await expect(processor.process(id)).rejects.toThrow('s3 unavailable');
+    expect(await statusOf(id)).toBe('PAID');
+    await expect(processor.process(id)).resolves.toBe('done');
   });
 
   it('does the work once when the same message is delivered twice', async () => {
