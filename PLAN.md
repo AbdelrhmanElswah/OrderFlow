@@ -32,7 +32,7 @@ A small order system: client creates an order → API saves it and answers fast 
 
 **Tables:** `users`, `products` (price in integer cents, `stock`), `orders` (`status`, `total_cents`, unique `idempotency_key`), `order_items`, `payments`, `processed_messages` (Phase 4).
 
-**Order status:** `PENDING → PAID → PROCESSING → COMPLETED`, or `FAILED`.
+**Order status:** `PENDING → PAID → COMPLETED`, or `FAILED`.
 
 **Repo layout:** `src/` (api: `auth`, `products`, `orders`, `payments`, `health`), `src/worker/` (second entrypoint, same image), `test/`, `Dockerfile`, `docker-compose.yml`, `.env.example`, `scripts/` (AWS CLI setup), `README.md`.
 
@@ -160,7 +160,7 @@ Goal: order creation stays fast; heavy work (email, invoice, stock) runs in a se
 
 **Day 11 — publish**
 - [ ] Add `rabbitmq` (management image) to Compose with a healthcheck.
-- [ ] `POST /orders` publishes `order.created` (durable exchange/queue, persistent message, message id = order id) and returns immediately.
+- [ ] `POST /orders/:id/pay` publishes to the `orders.paid` queue after the payment commits (durable queue, persistent message, message id = order id) and returns immediately. Published on payment rather than creation, because the invoice only makes sense for a paid order.
 
 **Day 12 — worker**
 - [ ] `src/worker` entrypoint, own Compose service, same image, different command.

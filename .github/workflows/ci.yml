@@ -55,5 +55,6 @@ jobs:
       - run: cp .env.example .env
       - run: docker compose up -d --build --wait
       - run: node scripts/smoke.mjs
+      - run: node scripts/smoke-dlq.mjs
       - if: failure()
         run: docker compose logs --no-color

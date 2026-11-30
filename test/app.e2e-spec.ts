@@ -5,6 +5,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { LOGIN_LIMIT } from '../src/auth/login-rate-limit.guard';
+import { ORDER_QUEUE } from '../src/queue/order-queue';
 import { PaymentGateway } from '../src/orders/payment-gateway';
 import { RedisService } from '../src/redis/redis.service';
 import { setupApp } from '../src/setup-app';
@@ -22,10 +23,15 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
   let app: INestApplication;
   let db: DataSource;
   let redis: RedisService;
+  // The broker is replaced: these tests check that the API publishes, the worker tests check what happens next.
+  const queue = { publish: jest.fn() };
   const http = () => request(app.getHttpServer());
 
   beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(ORDER_QUEUE)
+      .useValue(queue)
+      .compile();
     app = moduleRef.createNestApplication();
     setupApp(app);
     await app.init();
@@ -36,8 +42,9 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
   // Every test starts from an empty database, so tests pass alone and in any order.
   beforeEach(async () => {
     jest.restoreAllMocks();
+    queue.publish.mockReset().mockResolvedValue(undefined);
     await redis.client.flushdb();
-    await db.query('TRUNCATE payments, order_items, orders, products, users CASCADE');
+    await db.query('TRUNCATE processed_messages, payments, order_items, orders, products, users CASCADE');
   });
 
   afterAll(async () => {
@@ -205,6 +212,13 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
       expect(res.body.amountCents).toBe(2000);
       const fetched = await http().get(`/orders/${orderId}`).auth(token, { type: 'bearer' }).expect(200);
       expect(fetched.body.status).toBe('PAID');
+      expect(queue.publish).toHaveBeenCalledWith(orderId);
+    });
+
+    it('still succeeds when the broker is down', async () => {
+      const { token, orderId } = await pendingOrder();
+      queue.publish.mockRejectedValue(new Error('broker down'));
+      await pay(token, orderId).expect(200);
     });
 
     it('does not charge twice when pay is repeated', async () => {
@@ -232,6 +246,7 @@ describe('OrderFlow API (e2e, real Postgres)', () => {
       await pay(token, orderId).expect(500);
       const fetched = await http().get(`/orders/${orderId}`).auth(token, { type: 'bearer' }).expect(200);
       expect(fetched.body.status).toBe('PENDING');
+      expect(queue.publish).not.toHaveBeenCalled();
       expect(await paymentCount()).toBe(0);
     });
 

@@ -39,4 +39,13 @@ assert.equal(payment.amountCents, 2500);
 assert.equal((await call('POST', `/orders/${order.id}/pay`, { token })).id, payment.id, 'second pay must not charge again');
 assert.equal((await call('GET', `/products/${product.id}`)).stock, 3);
 
+// The worker picks the paid order up from the queue and completes it in the background.
+const deadline = Date.now() + 30_000;
+for (;;) {
+  const { status } = await call('GET', `/orders/${order.id}`, { token });
+  if (status === 'COMPLETED') break;
+  assert.ok(Date.now() < deadline, `order still ${status} after 30s, is the worker running?`);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
+
 console.log('smoke test passed');

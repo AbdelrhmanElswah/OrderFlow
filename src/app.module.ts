@@ -6,12 +6,14 @@ import { AuthModule } from './auth/auth.module';
 import { dbOptions } from './db';
 import { OrdersModule } from './orders/orders.module';
 import { ProductsModule } from './products/products.module';
+import { QueueModule } from './queue/rabbitmq.queue';
 import { RedisModule } from './redis/redis.service';
 
 @Module({
   imports: [
     TypeOrmModule.forRootAsync({ useFactory: dbOptions }),
     RedisModule,
+    QueueModule,
     AuthModule,
     ProductsModule,
     OrdersModule,

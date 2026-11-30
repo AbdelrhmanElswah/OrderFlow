@@ -10,13 +10,14 @@ describe('OrdersService', () => {
   const products = { invalidate: jest.fn() };
   // The lock is exercised against real Redis in the e2e tests; here it just runs the work.
   const redis = { withLock: (_key: string, _ttl: number, work: () => unknown) => work() };
+  const queue = { publish: jest.fn() };
   let service: OrdersService;
 
   beforeEach(() => {
     orders = { findOne: jest.fn() };
     dataSource = { transaction: jest.fn() };
     gateway = { charge: jest.fn() };
-    service = new OrdersService(orders as any, dataSource as any, gateway as any, products as any, redis as any);
+    service = new OrdersService(orders as any, dataSource as any, gateway as any, products as any, redis as any, queue as any);
   });
 
   describe('create', () => {
@@ -49,12 +50,14 @@ describe('OrdersService', () => {
       dataSource.transaction.mockImplementation((work) => work(manager));
       manager.create.mockImplementation((_entity, data) => data);
       manager.save.mockImplementation(async (value) => value);
+      queue.publish.mockResolvedValue(undefined);
     });
 
     it('charges a pending order once and records the payment', async () => {
       manager.findOne.mockResolvedValue({ id: 'order-1', status: 'PENDING', totalCents: 2500 });
       await expect(service.pay('user', 'order-1')).resolves.toEqual({ orderId: 'order-1', amountCents: 2500 });
       expect(gateway.charge).toHaveBeenCalledWith('order-1', 2500);
+      expect(queue.publish).toHaveBeenCalledWith('order-1');
     });
 
     it('returns the earlier payment instead of charging an already paid order', async () => {
@@ -65,11 +68,26 @@ describe('OrdersService', () => {
       expect(gateway.charge).not.toHaveBeenCalled();
     });
 
+    it('still returns the payment when publishing the event fails', async () => {
+      manager.findOne.mockResolvedValue({ id: 'order-1', status: 'PENDING', totalCents: 2500 });
+      queue.publish.mockRejectedValue(new Error('broker down'));
+      jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+      await expect(service.pay('user', 'order-1')).resolves.toEqual({ orderId: 'order-1', amountCents: 2500 });
+    });
+
+    it('does not publish again once the worker has completed the order', async () => {
+      manager.findOne.mockResolvedValue({ id: 'order-1', status: 'COMPLETED' });
+      manager.findOneBy.mockResolvedValue({ id: 'payment-1' });
+      await service.pay('user', 'order-1');
+      expect(queue.publish).not.toHaveBeenCalled();
+    });
+
     it('records nothing when the gateway declines', async () => {
       manager.findOne.mockResolvedValue({ id: 'order-1', status: 'PENDING', totalCents: 2500 });
       gateway.charge.mockRejectedValue(new Error('card declined'));
       await expect(service.pay('user', 'order-1')).rejects.toThrow('card declined');
       expect(manager.save).not.toHaveBeenCalled();
+      expect(queue.publish).not.toHaveBeenCalled();
     });
   });
 });
