@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+.env
+*.tsbuildinfo
+
+# leftovers from the project generator, not part of this project
+.agents/
+.claude/
+AGENTS.md
+CLAUDE.md
+vitest.config.ts
+vitest.config.e2e.ts
